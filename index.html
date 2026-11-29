@@ -5274,6 +5274,8 @@ const T = {
     p2pDetails: 'Detaljer', p2pDiagCopy: 'Kopier diagnose', p2pHostConnecting: 'Kobler til spilleren … (svaret er tatt imot)', p2pHostConnected: 'Forbindelsen er oppe – spilleren kommer inn.',
     p2pLong_pairing: 'Venter på forbindelse – verten må skanne eller lime inn svaret og trykke «Koble til».', p2pLong_online: 'Tilkoblet.', p2pLong_offline: 'Frakoblet.',
     p2pSlow: 'Ingen forbindelse etter 15 sekunder. Prøv: begge på samme Wi-Fi (ikke gjestenettet), mobildata av, og en ny invitasjon. Telefoner skjuler ofte sin lokale adresse bak et «.local»-navn som den andre telefonen ikke alltid finner.',
+    p2pSlowCam: 'Ser «Detaljer» bare «mdns» på begge sider? Gi spillet lov til kameraet på én av telefonene (helst begge): da viser Chrome telefonens vanlige adresse i stedet for «.local»-navnet, og én slik adresse er nok. Så lager dere nye koder.',
+    p2pUseCam: 'Tillat kamera og lag ny kode', p2pCamDenied: 'Kameraet ble ikke tillatt.', p2pCamRetry: 'Kameraet er tillatt. Be verten om en ny invitasjon og bli med på nytt.',
     p2pSlowStun: '«Spill over internett» (STUN) kan hjelpe: telefonene får ruterens offentlige adresse fra en server hos Google. To telefoner bak samme ruter er da avhengige av at ruteren sender trafikken tilbake inn (hairpin) – ikke alle rutere gjør det. Begge må slå det på, og verten lager en ny invitasjon.',
     p2pUseStun: 'Prøv med internett (STUN)', p2pStunRetry: 'Internett (STUN) er slått på. Be verten slå det på og lage en ny invitasjon, og skann den.',
     p2pScanning: 'Hold QR-koden foran kameraet …', p2pNoCamera: 'Kameraet er ikke tilgjengelig her. Lim inn teksten i stedet.', p2pMaxSeats: 'Inntil 9 ved bordet: deg og 8 gjester.',
@@ -5442,6 +5444,8 @@ const T = {
     p2pDetails: 'Details', p2pDiagCopy: 'Copy diagnostics', p2pHostConnecting: 'Connecting to the player … (answer received)', p2pHostConnected: 'The connection is up – the player is coming in.',
     p2pLong_pairing: 'Waiting for the connection – the host must scan or paste the answer and tap "Connect".', p2pLong_online: 'Connected.', p2pLong_offline: 'Disconnected.',
     p2pSlow: 'No connection after 15 seconds. Try: both on the same Wi-Fi (not the guest network), mobile data off, and a new invitation. Phones often hide their local address behind a ".local" name that the other phone cannot always find.',
+    p2pSlowCam: 'Does "Details" show only "mdns" on both sides? Let the game use the camera on one of the phones (both if you can): Chrome then uses the phone’s normal address instead of the ".local" name, and one such address is enough. Then make new codes.',
+    p2pUseCam: 'Allow the camera and make a new code', p2pCamDenied: 'The camera was not allowed.', p2pCamRetry: 'The camera is allowed. Ask the host for a new invitation and join again.',
     p2pSlowStun: '"Play over the internet" (STUN) can help: the phones get the router’s public address from a Google server. Two phones behind the same router then depend on the router sending the traffic back in (hairpin) – not every router does. Both must turn it on, and the host makes a new invitation.',
     p2pUseStun: 'Try with internet (STUN)', p2pStunRetry: 'Internet (STUN) is on. Ask the host to turn it on and make a new invitation, then scan it.',
     p2pScanning: 'Hold the QR code in front of the camera …', p2pNoCamera: 'The camera is not available here. Paste the text instead.', p2pMaxSeats: 'Up to 9 at the table: you and 8 guests.',
@@ -8568,7 +8572,12 @@ function p2pErr(e) {
 const P2P_SLOW_MS = 15000;
 function slowHTML(action) {
   const internet = action === 'stun' ? p2p.internet : PG && PG.internet;
-  return `<div class="p2perr hidden" id="p2pSlow"><p>${esc(t('p2pSlow'))}</p>${internet ? '' : `<p>${esc(t('p2pSlowStun'))}</p><button class="sbtn" data-p2p="${action}">${esc(t('p2pUseStun'))}</button>`}</div>`;
+  // 2026-11-28 (measured, LAYOUT-LOG): with only ".local" names on both sides and neither resolved, ICE never starts
+  // (state stays "new"). A page with camera permission gets real local addresses from Chrome, and one side with a real
+  // address is enough. Offered only where the camera can be asked for (secure context: the https page, file://).
+  const cam = window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+    ? `<p>${esc(t('p2pSlowCam'))}</p><button class="sbtn" data-p2p="${action === 'stun' ? 'cam' : 'gcam'}">${esc(t('p2pUseCam'))}</button>` : '';
+  return `<div class="p2perr hidden" id="p2pSlow"><p>${esc(t('p2pSlow'))}</p>${cam}${internet ? '' : `<p>${esc(t('p2pSlowStun'))}</p><button class="sbtn" data-p2p="${action}">${esc(t('p2pUseStun'))}</button>`}</div>`;
 }
 /** "Detaljer": ICE / connection / gathering states and candidate counts (never addresses), with a copy button. */
 function diagHTML(action) { return `<details class="p2pdiag"><summary>${esc(t('p2pDetails'))}</summary><pre id="p2pDiag">${esc(diagText())}</pre><button class="sbtn" data-p2p="${action}">${esc(t('p2pDiagCopy'))}</button></details>`; }
@@ -8850,6 +8859,13 @@ async function p2pAction(name) {
       if (PG.guest) PG.guest.close();
       PG.internet = true; PG.guest = null; PG.stage = 'code'; PG.invite = ''; PG.answer = ''; PG.err = t('p2pStunRetry');
       store.set('poker.p2psetup', { ...store.get('poker.p2psetup', {}), internet: true }); render();
+    }
+    else if (name === 'cam' || name === 'gcam') {   // camera permission -> Chrome shows real local addresses; new codes
+      try { const st = await navigator.mediaDevices.getUserMedia({ video: true }); st.getTracks().forEach((tr) => tr.stop()); } catch (e) { toast(t('p2pCamDenied')); return; }
+      if (name === 'cam') { p2p.invite = null; p2p.answer = ''; p2p.err = ''; p2p.acceptAt = 0; await p2pAction('invite'); return; }
+      if (!PG) return;
+      if (PG.guest) PG.guest.close();
+      PG.guest = null; PG.stage = 'code'; PG.invite = ''; PG.answer = ''; PG.err = t('p2pCamRetry'); render();
     }
     else if (name === 'share' || name === 'gshare') { const text = name === 'share' ? (p2p.invite || {}).code : PG && PG.answer; if (text) navigator.share({ text }).catch(() => {}); }
     else if (name === 'paste' || name === 'gpaste') {
